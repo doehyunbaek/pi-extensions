@@ -10,7 +10,7 @@ function positive(...values: unknown[]): number | undefined {
 }
 
 /** Unknown limits use conservative client defaults, not inferred model capabilities. */
-export function parseCatalog(payload: unknown, baseUrl: string): Model<"openai-responses">[] {
+export function parseCatalog(payload: unknown, baseUrl: string): Model<"openai-responses" | "openai-completions">[] {
   const data = object(payload).data;
   if (!Array.isArray(data) || data.length === 0) throw new Error("codex-lb: empty or invalid model catalog");
   const ids = new Set<string>();
@@ -39,7 +39,9 @@ export function parseCatalog(payload: unknown, baseUrl: string): Model<"openai-r
       id: row.id,
       name: typeof meta.display_name === "string" ? meta.display_name : row.id,
       provider: PROVIDER,
-      api: "openai-responses",
+      // api_types is hard-coded to chat_completions by upstream, even for Codex.
+      // Only the explicit, operator-configured preference may change the legacy API.
+      api: row.preferred_api === "chat_completions" ? "openai-completions" : "openai-responses",
       baseUrl,
       reasoning,
       ...(levels.length ? { thinkingLevelMap } : {}),

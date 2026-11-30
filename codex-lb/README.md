@@ -65,7 +65,9 @@ No default provider, model, or thinking setting is changed by this extension.
 
 Maps display names, context windows, text/image inputs, reasoning support, and supported thinking levels. Unsupported Pi thinking levels are disabled explicitly. Gateway-only `ultra` is not mapped to a different Pi level.
 
-The API remains `openai-responses`, matching the working provider configuration, rather than relying on the gateway's `api_types` hint.
+Native Codex models continue to use `openai-responses`. Model sources explicitly advertising `preferred_api: "chat_completions"` use Pi's built-in `openai-completions` implementation instead, with the same gateway URL and authentication. The gateway's legacy `api_types` hint is still ignored: upstream hard-codes it to Chat Completions even for native Codex models. Unknown or absent preferences retain Responses.
+
+For Alibaba Cloud Qwen Token Plan setup, see [`deployments/codex-lb/README.md`](../deployments/codex-lb/README.md#qwen-token-plan-alibaba-cloud). No separate Pi provider or direct Alibaba key is needed on clients; the plan key is held by Codex LB's existing encrypted model-source store. This requires the candidate backend catalog patch, not just an extension reload. After activation and source creation, run `/codex-lb-refresh`. Old offline catalogs cannot discover newly added models.
 
 When metadata is absent, the client defaults are 128,000 context tokens and 16,384 output tokens (capped to context). The gateway currently reports null output limits; the output default is **not a verified model limit**. Prices are zero/untracked because the gateway supplies no pricing.
 

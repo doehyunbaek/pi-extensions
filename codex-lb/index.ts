@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createProvider, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
+import { createProvider, openAICompletionsApi, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseCatalog, PROVIDER } from "./catalog.ts";
 import { AccessLoginRequired, accessLoginCommand, createAccessLogin, missingAccessToken } from "./cloudflare-access.ts";
@@ -70,7 +70,10 @@ export default async function (pi: ExtensionAPI) {
     name: "Codex LB",
     baseUrl,
     models: [],
-    api: openAIResponsesApi(),
+    api: {
+      "openai-responses": openAIResponsesApi(),
+      "openai-completions": openAICompletionsApi(),
+    },
     auth: {
       apiKey: {
         name: "Codex LB API key",

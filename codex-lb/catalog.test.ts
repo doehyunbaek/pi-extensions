@@ -23,6 +23,18 @@ test("uses conservative defaults and caps output to context", () => {
   assert.equal(model.reasoning, false);
   assert.deepEqual(model.input, ["text"]);
 });
+test("only explicit preferred_api changes protocol; legacy Codex api_types remains ignored", () => {
+  const models = parseCatalog({ data: [
+    { id: "codex", api_types: ["chat_completions"] },
+    { id: "qwen", preferred_api: "chat_completions" },
+    { id: "both", preferred_api: "responses" },
+    { id: "unknown", preferred_api: "untrusted-api" },
+  ] }, url);
+  assert.deepEqual(models.map(model => model.api), [
+    "openai-responses", "openai-completions", "openai-responses", "openai-responses",
+  ]);
+  assert.ok(models.every(model => model.baseUrl === url));
+});
 test("does not overwrite working catalogs with malformed/empty responses", () => {
   for (const payload of [null, {}, { data: [] }, { data: [{}] }, { data: [{ id: "x" }, { id: "x" }] }]) {
     assert.throws(() => parseCatalog(payload, url));
