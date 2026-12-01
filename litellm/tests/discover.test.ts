@@ -208,13 +208,65 @@ describe("discoverModels via /model/info", () => {
   });
 });
 
+describe("wildcard discovery alongside /model/info", () => {
+  it("includes wildcard-only chat models but preserves explicit metadata and exclusions", async () => {
+    vi.resetModules(); // Isolate the models.dev catalog cache from the fallback tests.
+    const { discoverModels } = await import("../src/discover.js");
+    const flash = "deepseek/deepseek-v4-flash";
+    const snapshot = "deepseek/deepseek-v4.1-flash-1017";
+    const evaluation = "example/evaluation";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/model/info")) {
+        return jsonResponse(200, {
+          data: [
+            { model_name: `openrouter/${flash}`, model_info: { mode: "chat", max_output_tokens: 12345 } },
+            { model_name: `openrouter/${evaluation}`, model_info: { mode: "evaluation" } },
+          ],
+        });
+      }
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) {
+        return jsonResponse(200, { data: [{ id: "openrouter/*" }, { id: `openrouter/${evaluation}` }] });
+      }
+      if (url === "https://models.dev/api.json") {
+        return jsonResponse(200, {
+          openrouter: {
+            models: {
+              [snapshot]: { modalities: { output: ["text"] }, reasoning: true },
+              [evaluation]: { modalities: { output: ["text"] } },
+              "example/image": { modalities: { output: ["image"] } },
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test");
+    const models = new Map(result.models.map((model) => [model.id, model]));
+    expect(fetch).toHaveBeenCalledWith(
+      "https://litellm.example.com/v1/models?return_wildcard_routes=true",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer sk-test" }) }),
+    );
+    expect(result.source).toBe("model_info");
+    expect(models.get(`openrouter/${snapshot}`)).toMatchObject({
+      reasoning: true,
+      compat: { thinkingFormat: "openrouter", requiresReasoningContentOnAssistantMessages: true },
+    });
+    expect(models.get(`openrouter/${flash}`)?.maxTokens).toBe(12345);
+    expect(models.has(`openrouter/${evaluation}`)).toBe(false);
+    expect(models.has("openrouter/example/image")).toBe(false);
+    expect(models.has("openrouter/*")).toBe(false);
+  });
+});
+
 describe("discoverModels fallback to /v1/models", () => {
   for (const status of [401, 403, 404]) {
     it(`falls back when /model/info returns ${status}`, async () => {
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         const url = input instanceof URL ? input.toString() : String(input);
         if (url.endsWith("/model/info")) return new Response(null, { status });
-        if (url.endsWith("/v1/models")) {
+        if (url.endsWith("/v1/models?return_wildcard_routes=true")) {
           return jsonResponse(200, {
             data: [{ id: "openai/gpt-4o" }, { id: "anthropic/claude-3-5-sonnet" }],
           });
@@ -234,7 +286,7 @@ describe("discoverModels fallback to /v1/models", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = input instanceof URL ? input.toString() : String(input);
       if (url.endsWith("/model/info")) return new Response(null, { status: 403 });
-      if (url.endsWith("/v1/models")) {
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) {
         return jsonResponse(200, {
           data: [{ id: "openrouter/*" }, { id: "openrouter/deepseek/deepseek-chat-v3-0324" }],
         });
@@ -263,7 +315,7 @@ describe("discoverModels fallback to /v1/models", () => {
       const url = input instanceof URL ? input.toString() : String(input);
       urls.push(url);
       if (url.endsWith("/model/info")) return new Response(null, { status: 403 });
-      if (url.endsWith("/v1/models")) {
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) {
         return jsonResponse(200, {
           data: [{ id: "gpt-5.5", object: "model", owned_by: "openai" }],
         });
@@ -293,7 +345,7 @@ describe("discoverModels fallback to /v1/models", () => {
       const url = input instanceof URL ? input.toString() : String(input);
       urls.push(url);
       if (url.endsWith("/model/info")) return new Response(null, { status: 403 });
-      if (url.endsWith("/v1/models")) {
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) {
         return jsonResponse(200, {
           data: [
             { id: "gpt-5.5", object: "model", owned_by: "openai" },
@@ -380,7 +432,7 @@ describe("discoverModels fallback to /health", () => {
       const url = input instanceof URL ? input.toString() : String(input);
       urls.push(url);
       if (url.endsWith("/model/info")) return new Response(null, { status: 404 });
-      if (url.endsWith("/v1/models")) return new Response(null, { status: 404 });
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) return new Response(null, { status: 404 });
       if (url.endsWith("/health")) {
         return jsonResponse(200, {
           healthy_endpoints: [
@@ -426,7 +478,7 @@ describe("discoverModels fallback to /health", () => {
 
     expect(urls).toEqual([
       "https://litellm.example.com/model/info",
-      "https://litellm.example.com/v1/models",
+      "https://litellm.example.com/v1/models?return_wildcard_routes=true",
       "https://litellm.example.com/health",
       "https://litellm.example.com/model/info?litellm_model_id=uuid-1",
       "https://litellm.example.com/model/info?litellm_model_id=uuid-2",
@@ -446,7 +498,7 @@ describe("discoverModels fallback to /health", () => {
       const url = input instanceof URL ? input.toString() : String(input);
       urls.push(url);
       if (url.endsWith("/model/info")) return new Response(null, { status: 404 });
-      if (url.endsWith("/v1/models")) return new Response(null, { status: 404 });
+      if (url.endsWith("/v1/models?return_wildcard_routes=true")) return new Response(null, { status: 404 });
       if (url.endsWith("/health")) {
         return jsonResponse(200, {
           healthy_endpoints: [
@@ -462,7 +514,7 @@ describe("discoverModels fallback to /health", () => {
 
     expect(urls).toEqual([
       "https://litellm.example.com/model/info",
-      "https://litellm.example.com/v1/models",
+      "https://litellm.example.com/v1/models?return_wildcard_routes=true",
       "https://litellm.example.com/health",
     ]);
     expect(result.source).toBe("health");

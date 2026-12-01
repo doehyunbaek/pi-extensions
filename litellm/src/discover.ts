@@ -16,6 +16,7 @@ const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 16_384;
 const KNOWN_PROVIDER_SET = new Set<string>(getProviders());
 const MODELS_DEV_URL = "https://models.dev/api.json";
+const WILDCARD_MODELS_PATH = "/v1/models?return_wildcard_routes=true";
 let modelsDevCatalog: ModelsDevResponse | undefined;
 
 interface ModelsDevModel {
@@ -23,6 +24,7 @@ interface ModelsDevModel {
   reasoning?: boolean;
   modalities?: {
     input?: string[];
+    output?: string[];
   };
   limit?: {
     context?: number;
@@ -393,7 +395,8 @@ function mapFromModelsListEntries(
     // Merge models.dev entries so wildcard routes expose newly published models
     // without waiting for a Pi release. Explicit LiteLLM entries and Pi catalog
     // models retain precedence via the id check.
-    for (const modelId of Object.keys(modelsDev?.[provider]?.models ?? {})) {
+    for (const [modelId, metadata] of Object.entries(modelsDev?.[provider]?.models ?? {})) {
+      if (metadata.modalities?.output && !metadata.modalities.output.includes("text")) continue;
       const model = mapFromModelsList({ id: `${provider}/${modelId}` }, modelsDev);
       if (!model) continue;
       expanded = true;
@@ -443,15 +446,41 @@ export async function discoverModels(
   const base = normalizeBaseUrl(baseUrl);
   const infoResult = await fetchJson<ModelInfoResponse>(`${base}/model/info`, apiKey, options);
   if (infoResult.ok) {
-    const models = (infoResult.data.data ?? [])
-      .map(mapFromModelInfo)
-      .filter((m): m is ProviderModelConfig => m !== undefined);
-    return { source: "model_info", models };
+    const models = new Map<string, ProviderModelConfig>();
+    const explicitIds = new Set<string>();
+    const wildcardEntries: ModelsListEntry[] = [];
+    for (const entry of infoResult.data.data ?? []) {
+      const route = { id: entry.model_name };
+      if (getWildcardProvider(route)) {
+        wildcardEntries.push(route);
+        continue;
+      }
+      if (entry.model_name) explicitIds.add(entry.model_name);
+      const model = mapFromModelInfo(entry);
+      if (model) models.set(model.id, model);
+    }
+
+    // LiteLLM can hide wildcard routes from /model/info and the default /v1/models
+    // response. Supplement only with wildcard routes so non-chat entries filtered
+    // out by /model/info cannot return via the OpenAI-compatible listing.
+    const list = await fetchJson<ModelsListResponse>(`${base}${WILDCARD_MODELS_PATH}`, apiKey, options).catch(
+      () => undefined,
+    );
+    options.signal?.throwIfAborted();
+    if (list?.ok && Array.isArray(list.data?.data)) wildcardEntries.push(...list.data.data.filter(getWildcardProvider));
+    if (wildcardEntries.length > 0) {
+      const catalog = await getModelsDevCatalog(options);
+      options.signal?.throwIfAborted();
+      for (const model of mapFromModelsListEntries(wildcardEntries, catalog)) {
+        if (!explicitIds.has(model.id)) models.set(model.id, model);
+      }
+    }
+    return { source: "model_info", models: [...models.values()] };
   }
   if (![401, 403, 404].includes(infoResult.status)) {
     throw new Error(`/model/info returned ${infoResult.status}`);
   }
-  const listResult = await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options);
+  const listResult = await fetchJson<ModelsListResponse>(`${base}${WILDCARD_MODELS_PATH}`, apiKey, options);
   if (!listResult.ok) {
     if ([401, 403, 404].includes(listResult.status)) {
       const models = await discoverFromHealth(base, apiKey, options);

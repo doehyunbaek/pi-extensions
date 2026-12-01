@@ -113,7 +113,10 @@ describe("runSmoke", () => {
         timeoutMs: 1000,
       }),
     ).rejects.toThrow(/Requested smoke models were not discovered: anthropic-claude-haiku/);
-    expect(requestedUrls).toEqual(["http://127.0.0.1:4000/model/info"]);
+    expect(requestedUrls).toEqual([
+      "http://127.0.0.1:4000/model/info",
+      "http://127.0.0.1:4000/v1/models?return_wildcard_routes=true",
+    ]);
   });
 
   it("fails without any network calls when no smoke models are configured", async () => {

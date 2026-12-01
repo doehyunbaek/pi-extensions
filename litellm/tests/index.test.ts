@@ -328,7 +328,7 @@ describe("extension startup", () => {
     const extension = await loadExtension(agentDir);
     await extension(createPi());
 
-    expect(seenAuthHeaders).toEqual(["Bearer stored-key", "Bearer stored-key"]);
+    expect(seenAuthHeaders).toEqual(["Bearer stored-key", "Bearer stored-key", "Bearer stored-key"]);
   });
 
   it("does not fetch on refresh when discovery timeout is zero", async () => {
@@ -391,7 +391,10 @@ describe("extension startup", () => {
       "Select login method (1 = API key / !command, 2 = SSO / Enterprise JWT):",
       "Enter API key:",
     ]);
-    expect(seenRequests).toEqual([{ url: "http://127.0.0.1:4000/model/info", authorization: "Bearer sk-login" }]);
+    expect(seenRequests).toEqual([
+      { url: "http://127.0.0.1:4000/model/info", authorization: "Bearer sk-login" },
+      { url: "http://127.0.0.1:4000/v1/models?return_wildcard_routes=true", authorization: "Bearer sk-login" },
+    ]);
     expect(credential).toMatchObject({
       access: "sk-login",
       refresh: "",
@@ -583,7 +586,7 @@ describe("extension startup", () => {
     await extension(pi);
 
     // Startup model and MCP discovery use the same fresh helper token (one helper invocation).
-    expect(seenAuthHeaders).toEqual([`Bearer ${first}`, `Bearer ${first}`]);
+    expect(seenAuthHeaders).toEqual([`Bearer ${first}`, `Bearer ${first}`, `Bearer ${first}`]);
     expect(await readHelperCount(agentDir)).toBe(1);
 
     // The provider key is the `!helper` command. Pi's per-request auth path
@@ -731,7 +734,7 @@ describe("extension startup", () => {
     const extension = await loadExtension(agentDir);
     await extension(createPi());
 
-    expect(seenAuthHeaders).toEqual([`Bearer ${fresh}`, `Bearer ${fresh}`]);
+    expect(seenAuthHeaders).toEqual([`Bearer ${fresh}`, `Bearer ${fresh}`, `Bearer ${fresh}`]);
   });
 
   it("enterprise SSO login generates a virtual key and uses it as the access token", async () => {
