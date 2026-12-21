@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createProvider, openAICompletionsApi, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Account, describe, gatewayError } from "./accounts.ts";
 import { parseCatalog, PROVIDER } from "./catalog.ts";
 import { AccessLoginRequired, accessLoginCommand, createAccessLogin, missingAccessToken } from "./cloudflare-access.ts";
 
@@ -17,8 +18,15 @@ export default async function (pi: ExtensionAPI) {
   const baseUrl: string = config.baseUrl.replace(/\/+$/, "");
   const accessLogin = createAccessLogin();
   let terminalUI: ExtensionContext["ui"] | undefined;
+  let pin: Account | undefined;
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant" || message.provider !== PROVIDER || message.stopReason !== "error" || !message.errorMessage) return;
+    const errorMessage = gatewayError(message.errorMessage);
+    if (errorMessage) return { message: { ...message, errorMessage } };
+  });
   const loginWidget = "codex-lb-access-login";
   pi.on("session_start", (_event, ctx) => {
+    pin = undefined;
     if (ctx.mode === "tui") terminalUI = ctx.ui;
   });
   pi.on("session_shutdown", () => {
@@ -65,13 +73,66 @@ export default async function (pi: ExtensionAPI) {
     }
     return { apiKey, headers };
   }
+  async function accounts(): Promise<Account[]> {
+    const signal = AbortSignal.timeout(30000);
+    const { apiKey, headers } = await authentication(signal);
+    const response = await fetch(baseUrl.replace(/\/v1$/, "") + "/api/fleet/summary", {
+      headers: { ...headers, Authorization: "Bearer " + apiKey, Accept: "application/json" }, signal, redirect: "error",
+    });
+    if (!response.ok) throw new Error("Codex LB: quota lookup failed (HTTP " + response.status + ")");
+    const data = await response.json() as { accounts: Account[] };
+    if (!data.accounts?.length) throw new Error("Codex LB: no visible accounts");
+    return data.accounts;
+  }
+  pi.registerCommand("codex-lb-usage", {
+    description: "Show Codex account quotas remaining and local reset times",
+    async handler(_args, ctx) {
+      const rows = await accounts();
+      ctx.ui.notify([...rows.map(describe), "Routing: " + (pin?.displayName ?? "auto")].join("\n"), "info");
+    },
+  });
+  pi.registerCommand("codex-lb-account", {
+    description: "Select a Codex account for this session (number or auto)",
+    async handler(args, ctx) {
+      const value = args.trim();
+      if (value === "auto") pin = undefined;
+      else {
+        const rows = await accounts();
+        const labels = rows.map(describe);
+        const choice = value || await ctx.ui.select("Codex account · remaining quota", ["auto", ...labels]);
+        if (!choice) return;
+        if (choice === "auto") pin = undefined;
+        else {
+          const account = rows[value ? Number(value) - 1 : labels.indexOf(choice)];
+          if (!account?.accountId) return ctx.ui.notify("Choose an account number or auto", "error");
+          pin = account;
+        }
+      }
+      ctx.ui.notify("Codex routing: " + (pin?.displayName ?? "auto"), "info");
+    },
+  });
+  const responses = openAIResponsesApi();
   const provider = createProvider({
     id: PROVIDER,
     name: "Codex LB",
     baseUrl,
     models: [],
     api: {
-      "openai-responses": openAIResponsesApi(),
+      "openai-responses": {
+        ...responses,
+        stream(model, context, options) {
+          if (!pin) return responses.stream(model, context, options);
+          return responses.stream({ ...model, baseUrl: baseUrl + "/pinned" }, context, {
+            ...options, headers: { ...options?.headers, "X-Codex-LB-Account": pin.accountId },
+          });
+        },
+        streamSimple(model, context, options) {
+          if (!pin) return responses.streamSimple(model, context, options);
+          return responses.streamSimple({ ...model, baseUrl: baseUrl + "/pinned" }, context, {
+            ...options, headers: { ...options?.headers, "X-Codex-LB-Account": pin.accountId },
+          });
+        },
+      },
       "openai-completions": openAICompletionsApi(),
     },
     auth: {

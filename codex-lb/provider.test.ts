@@ -13,7 +13,13 @@ test("registered provider discovers Qwen and dispatches through Chat Completions
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
     requests.push({ url: req.url!, body, authorization: req.headers.authorization });
-    if (req.url === "/v1/models") {
+    if (req.url === "/api/fleet/summary") {
+      res.end(JSON.stringify({ accounts: [{ accountId: "acct3", displayName: "Plus", status: "active", primary: {remainingPercent: 34} }] }));
+    } else if (req.url === "/v1/pinned/responses") {
+      assert.equal(req.headers["x-codex-lb-account"], "acct3");
+      res.writeHead(409, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({error: { message: "Owner unavailable" }}));
+    } else if (req.url === "/v1/models") {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ data: [
         { id: "codex-test", api_types: ["chat_completions"] },
@@ -41,7 +47,9 @@ test("registered provider discovers Qwen and dispatches through Chat Completions
       baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "gateway-test-key",
     } } }));
     let provider: any;
-    await register({ on() {}, registerProvider(value: any) { provider = value; }, registerCommand() {} } as any);
+    const commands: Record<string, any> = {}, events: Record<string, any> = {};
+    await register({ on(name: string, handler: any) { events[name] = handler; }, registerProvider(value: any) { provider = value; },
+      registerCommand(name: string, command: any) { commands[name] = command; } } as any);
     const [codex, qwen] = provider.getModels();
     assert.equal(codex.api, "openai-responses");
     assert.equal(qwen.api, "openai-completions");
@@ -56,6 +64,23 @@ test("registered provider discovers Qwen and dispatches through Chat Completions
     assert.ok(requests.every(req => req.authorization === "Bearer gateway-test-key"));
     assert.equal(requests[1].body.model, "qwen-test");
     assert.equal(requests[1].body.stream, true);
+    const message = { role: "assistant", provider: codex.provider, stopReason: "error",
+      errorMessage: 'doehyunbaek-llm API error (502): 502 {"cloudflare_error":true,"status":502,"ray_id":"a6d6c9c2493edb9d","retry_after":60,"error_name":"origin_bad_gateway"}' };
+    const summary = events.message_end({ message }).message.errorMessage;
+    assert.match(summary, /60.*a6d6c9c2493edb9d/);
+    assert.doesNotMatch(summary, /[{}]|quota exhausted/i);
+    assert.equal(events.message_end({message: {...message, provider: "other"}}), undefined);
+    assert.equal(events.message_end({message: {...message, errorMessage: "502 unknown"}}), undefined);
+    let notice = "";
+    const ctx = { ui: { notify(value: string) { notice = value; } } };
+    await commands["codex-lb-usage"].handler("", ctx);
+    assert.match(notice, /34%/);
+    await commands["codex-lb-account"].handler("1", ctx);
+    await provider.streamSimple(codex, context, { apiKey: "gateway-test-key" }).result();
+    assert.equal(requests.at(-1)?.url, "/v1/pinned/responses");
+    await commands["codex-lb-account"].handler("auto", ctx);
+    await provider.streamSimple(codex, context, { apiKey: "gateway-test-key" }).result();
+    assert.equal(requests.at(-1)?.url, "/v1/responses");
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
